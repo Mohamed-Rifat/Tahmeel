@@ -40,6 +40,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val kind = inputData.getString(KEY_KIND) ?: Kind.VIDEO.name
         val quality = inputData.getInt(KEY_QUALITY, 0)
         val audioFormat = inputData.getString(KEY_AUDIO_FORMAT) ?: "mp3"
+        val clipStart = inputData.getInt(KEY_CLIP_START, -1)
+        val clipEnd = inputData.getInt(KEY_CLIP_END, -1)
+        val clip = if (clipStart >= 0 && clipEnd > clipStart) Clip(clipStart, clipEnd) else null
 
         try {
             setForeground(foregroundInfo(-1, "جاري التحضير..."))
@@ -57,7 +60,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val request = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
                 addOption("--no-mtime")
-                addOption("-o", "${tmpDir.absolutePath}/%(title).90B.%(ext)s")
+                if (clip == null) {
+                    addOption("-o", "${tmpDir.absolutePath}/%(title).90B.%(ext)s")
+                } else {
+                    // بيحمّل الجزء المحدد بس، مش الفيديو كله
+                    addOption("--download-sections", "*${clip.startSec}-${clip.endSec}")
+                    if (kind == Kind.VIDEO.name) addOption("--force-keyframes-at-cuts")
+                    val tag = "${fileTime(clip.startSec)}-${fileTime(clip.endSec)}"
+                    addOption("-o", "${tmpDir.absolutePath}/%(title).80B [$tag].%(ext)s")
+                }
                 if (kind == Kind.VIDEO.name) {
                     addOption("-f", "bv*+ba/b")
                     // نفضّل الجودة المطلوبة، وبعدين H.264/MP4 عشان يشتغل على أي موبايل
@@ -89,8 +100,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     if (pct != lastPct || stage != lastStage) {
                         lastPct = pct
                         lastStage = stage
-                        setProgressAsync(workDataOf(KEY_PROGRESS to pct, KEY_ETA to eta, KEY_STAGE to stage))
-                        val text = stage.ifEmpty { if (pct >= 0) "$pct%" + etaText(eta) else "جاري التحميل..." }
+                        val shownStage = if (stage.isEmpty() && pct < 0 && clip != null) "بيحمّل الجزء المحدد..." else stage
+                        setProgressAsync(workDataOf(KEY_PROGRESS to pct, KEY_ETA to eta, KEY_STAGE to shownStage))
+                        val text = stage.ifEmpty {
+                        when {
+                            pct >= 0 -> "$pct%" + etaText(eta)
+                            clip != null -> "بيحمّل الجزء المحدد..."
+                            else -> "جاري التحميل..."
+                        }
+                    }
                         try {
                             setForegroundAsync(foregroundInfo(if (stage.isEmpty()) pct else -1, text))
                         } catch (_: Exception) {
@@ -132,6 +150,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     /** بنرجّع بيانات الطلب الأصلية مع الخطأ عشان زرار "إعادة المحاولة". */
     private fun fail(message: String): Result =
         Result.failure(Data.Builder().putAll(inputData).putString(KEY_ERROR, message).build())
+
+    /** 75 ثانية ← 1m15s (للاسم بتاع الملف) */
+    private fun fileTime(sec: Int): String = "${sec / 60}m${"%02d".format(sec % 60)}s"
 
     private fun etaText(eta: Long): String {
         if (eta <= 0) return ""
@@ -215,6 +236,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val KEY_MIME = "mime"
         const val KEY_FILE_NAME = "file_name"
         const val KEY_ERROR = "error"
+        const val KEY_CLIP_START = "clip_start"
+        const val KEY_CLIP_END = "clip_end"
 
         fun enqueue(context: Context, data: Data) {
             val title = data.getString(KEY_TITLE) ?: ""
@@ -231,8 +254,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             WorkManager.getInstance(context).enqueue(request)
         }
 
-        fun enqueue(context: Context, info: MediaInfo, option: DownloadOption) {
-            val label = if (option.kind == Kind.VIDEO) "فيديو ${option.label}" else option.label
+        fun enqueue(context: Context, info: MediaInfo, option: DownloadOption, clip: Clip? = null) {
+            val base = if (option.kind == Kind.VIDEO) "فيديو ${option.label}" else option.label
+            val label = if (clip == null) base
+            else "$base • ✂️ ${formatTime(clip.startSec)} ← ${formatTime(clip.endSec)}"
             enqueue(
                 context,
                 workDataOf(
@@ -242,6 +267,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     KEY_KIND to option.kind.name,
                     KEY_QUALITY to option.quality,
                     KEY_AUDIO_FORMAT to option.audioFormat,
+                    KEY_CLIP_START to (clip?.startSec ?: -1),
+                    KEY_CLIP_END to (clip?.endSec ?: -1),
                 )
             )
         }

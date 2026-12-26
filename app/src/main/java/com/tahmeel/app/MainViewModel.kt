@@ -9,7 +9,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,12 +70,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         state = UiState.Loading
         fetchJob = viewModelScope.launch {
             state = try {
-                App.engineReady.await()
-                val info = withContext(Dispatchers.IO) {
-                    val request = YoutubeDLRequest(link).apply { addOption("--no-playlist") }
-                    YoutubeDL.getInstance().getInfo(request)
-                }
-                UiState.Ready(info.toMediaInfo(link))
+                UiState.Ready(loadMediaInfo(link))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -91,9 +85,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         state = UiState.Idle
     }
 
-    fun download(info: MediaInfo, option: DownloadOption) {
-        DownloadWorker.enqueue(getApplication<Application>(), info, option)
-        message = "بدأ التحميل: ${option.label}"
+    fun download(info: MediaInfo, option: DownloadOption, clip: Clip? = null) {
+        DownloadWorker.enqueue(getApplication<Application>(), info, option, clip)
+        message = if (clip == null) "بدأ التحميل: ${option.label}"
+        else "بدأ تحميل الجزء (${formatTime(clip.startSec)} ← ${formatTime(clip.endSec)}): ${option.label}"
     }
 
     fun cancel(id: UUID) {

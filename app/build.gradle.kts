@@ -12,8 +12,8 @@ android {
         applicationId = "com.tahmeel.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     // مفتاح توقيع ثابت عشان تقدر تحدّث التطبيق من غير ما تمسحه.
@@ -86,6 +86,11 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    // معاينة الفيديو جوه التطبيق عشان تحدد الجزء اللي هتقصه
+    implementation("androidx.media3:media3-exoplayer:1.5.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
+    implementation("androidx.media3:media3-ui:1.5.0")
 
     // محرك التحميل: yt-dlp + ffmpeg (لدمج الصوت مع الفيديو والتحويل لـ MP3)
     implementation("io.github.junkfood02.youtubedl-android:library:0.17.3")

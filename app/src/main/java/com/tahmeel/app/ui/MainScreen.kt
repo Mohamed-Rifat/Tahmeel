@@ -15,6 +15,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.media3.exoplayer.ExoPlayer
+import com.tahmeel.app.Clip
+import com.tahmeel.app.formatTime
+import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -90,6 +105,7 @@ import androidx.work.WorkInfo
 import coil.compose.AsyncImage
 import com.tahmeel.app.BuildConfig
 import com.tahmeel.app.DownloadItem
+import com.tahmeel.app.DownloadTileService
 import com.tahmeel.app.DownloadOption
 import com.tahmeel.app.Kind
 import com.tahmeel.app.MainViewModel
@@ -154,6 +170,11 @@ fun MainScreen(vm: MainViewModel) {
                                 onClick = { menuOpen = false; vm.updateEngine() },
                             )
                             DropdownMenuItem(
+                                text = { Text("إضافة زرار «تحميل» للإعدادات السريعة") },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_flash), null) },
+                                onClick = { menuOpen = false; DownloadTileService.requestAdd(context) },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("فتح التنزيلات") },
                                 leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) },
                                 onClick = {
@@ -187,7 +208,7 @@ fun MainScreen(vm: MainViewModel) {
                 UiState.Loading -> item(key = "loading") { LoadingCard() }
                 is UiState.Error -> item(key = "error") { ErrorCard(s.message, onRetry = vm::fetch) }
                 is UiState.Ready -> item(key = "result_${s.info.url}") {
-                    ResultCard(s.info, onDownload = { vm.download(s.info, it) })
+                    ResultCard(s.info, onDownload = { option, clip -> vm.download(s.info, option, clip) })
                 }
             }
 
@@ -299,7 +320,7 @@ private fun UrlCard(vm: MainViewModel) {
 }
 
 @Composable
-private fun RowScope.ButtonContent(@DrawableRes icon: Int, text: String) {
+internal fun RowScope.ButtonContent(@DrawableRes icon: Int, text: String) {
     Icon(painterResource(icon), null, Modifier.size(18.dp))
     Spacer(Modifier.width(8.dp))
     Text(text)
@@ -314,8 +335,12 @@ private fun HintCard() {
             Text("٢. دوس «لصق وبحث».")
             Text("٣. اختار فيديو أو صوت، والجودة اللي تعجبك، والتحميل يبدأ على طول.")
             Text(
-                "أو من أي تطبيق: دوس «مشاركة» ← اختار «تحميل».",
+                "أو من أي تطبيق: دوس «مشاركة» ← اختار «تحميل»، وهتطلعلك الجودات في نافذة صغيرة من غير ما التطبيق يتفتح.",
                 color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "⚡ أسرع: ضيف زرار «تحميل» للإعدادات السريعة من القائمة (⋮). بعدها اعمل كوبي للينك، انزل الستارة ودوس «تحميل».",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -357,8 +382,16 @@ private fun ErrorCard(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun ResultCard(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
+private fun ResultCard(info: MediaInfo, onDownload: (DownloadOption, Clip?) -> Unit) {
     var tab by rememberSaveable(info.url) { mutableIntStateOf(if (info.videoOptions.isEmpty()) 1 else 0) }
+    val canClip = info.durationSec > 1
+    var clipOn by rememberSaveable(info.url) { mutableStateOf(false) }
+    var clipStart by rememberSaveable(info.url) { mutableFloatStateOf(0f) }
+    var clipEnd by rememberSaveable(info.url) { mutableFloatStateOf(minOf(30, info.durationSec).toFloat()) }
+
+    // المعاينة بتشتغل بس لما القص يبقى مفعّل
+    val preview = rememberPreview(if (clipOn) info.previewUrl else null, info.previewHeaders)
+    val showPlayer = preview != null && !preview.failed
 
     Card {
         Column {
@@ -366,26 +399,30 @@ private fun ResultCard(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(if (showPlayer) Color.Black else MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                AsyncImage(
-                    model = info.thumbnail,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                val duration = formatDuration(info.durationSec)
-                if (duration.isNotEmpty()) {
-                    Text(
-                        duration,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                if (showPlayer) {
+                    PreviewPlayerView(preview!!, Modifier.fillMaxSize())
+                } else {
+                    AsyncImage(
+                        model = info.thumbnail,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
                     )
+                    val duration = formatDuration(info.durationSec)
+                    if (duration.isNotEmpty()) {
+                        Text(
+                            duration,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
 
@@ -400,13 +437,58 @@ private fun ResultCard(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
                 info.uploader?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+
+                if (canClip) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (clipOn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(painterResource(R.drawable.ic_cut), null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("قص جزء من الفيديو", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (clipOn) "هيتحمّل الجزء المحدد بس" else "بدل ما تحمّل الفيديو كله",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(checked = clipOn, onCheckedChange = { clipOn = it })
+                            }
+                            if (clipOn) {
+                                if (preview != null && preview.failed) {
+                                    Text(
+                                        "المعاينة مش شغالة للفيديو ده، بس القص هيشتغل عادي. حدد الوقت من الشريط.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
+                                ClipEditor(
+                                    durationSec = info.durationSec,
+                                    start = clipStart,
+                                    end = clipEnd,
+                                    player = preview?.player?.takeIf { showPlayer },
+                                    onChange = { s, e -> clipStart = s; clipEnd = e },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KindToggle("فيديو", R.drawable.ic_video, tab == 0, Modifier.weight(1f)) { tab = 0 }
                     KindToggle("صوت فقط", R.drawable.ic_music, tab == 1, Modifier.weight(1f)) { tab = 1 }
                 }
                 Spacer(Modifier.height(8.dp))
+
+                val clip = if (clipOn && canClip) Clip(clipStart.roundToInt(), clipEnd.roundToInt()) else null
+                val sizeFactor = if (clip != null) clip.lengthSec.toFloat() / info.durationSec else 1f
 
                 val options = if (tab == 0) info.videoOptions else info.audioOptions
                 if (options.isEmpty()) {
@@ -418,15 +500,134 @@ private fun ResultCard(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
                 }
                 options.forEachIndexed { index, option ->
                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    OptionRow(option) { onDownload(option) }
+                    OptionRow(option, sizeFactor) {
+                        preview?.player?.pause()
+                        onDownload(option, clip)
+                    }
                 }
             }
         }
     }
 }
 
+/** شريط تحديد البداية والنهاية + زراير ± ثانية + اختصارات. */
 @Composable
-private fun KindToggle(text: String, @DrawableRes icon: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ClipEditor(
+    durationSec: Int,
+    start: Float,
+    end: Float,
+    player: ExoPlayer?,
+    onChange: (Float, Float) -> Unit,
+) {
+    val dur = durationSec.toFloat()
+    val currentStart by rememberUpdatedState(start)
+
+    fun set(s: Float, e: Float) {
+        var ns = s.roundToInt().toFloat().coerceIn(0f, dur - 1f)
+        var ne = e.roundToInt().toFloat().coerceIn(1f, dur)
+        if (ne - ns < 1f) {
+            if (ns + 1f <= dur) ne = ns + 1f else ns = ne - 1f
+        }
+        onChange(ns, ne)
+    }
+    fun playerPos(): Float = (player?.currentPosition ?: 0L) / 1000f
+
+    Column(Modifier.padding(top = 8.dp)) {
+        if (player != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { set(playerPos(), maxOf(end, playerPos() + 1f)) },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("البداية من هنا", maxLines = 1) }
+                FilledTonalButton(
+                    onClick = { set(minOf(start, playerPos() - 1f), playerPos()) },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("النهاية هنا", maxLines = 1) }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
+        // الوقت دايماً من الشمال لليمين زي أي مشغل فيديو
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column {
+                RangeSlider(
+                    value = start..end,
+                    onValueChange = { r -> set(r.start, r.endInclusive) },
+                    valueRange = 0f..dur,
+                    onValueChangeFinished = { player?.seekTo((currentStart * 1000).toLong()) },
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TimeStepper(start.roundToInt(), onMinus = { set(start - 1, end) }, onPlus = { set(start + 1, end) })
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "المدة ${formatTime((end - start).roundToInt())}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TimeStepper(end.roundToInt(), onMinus = { set(start, end - 1) }, onPlus = { set(start, end + 1) })
+                }
+            }
+        }
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(10 to "أول 10 ثواني", 30 to "أول 30 ثانية", 60 to "أول دقيقة").forEach { (sec, label) ->
+                if (durationSec > sec) {
+                    AssistChip(onClick = { set(0f, sec.toFloat()) }, label = { Text(label) })
+                }
+            }
+            if (player != null) {
+                AssistChip(
+                    onClick = { set(playerPos(), playerPos() + 30f) },
+                    label = { Text("30 ثانية من مكان المعاينة") },
+                )
+            }
+            if (durationSec > 30) {
+                AssistChip(onClick = { set(dur - 30f, dur) }, label = { Text("آخر 30 ثانية") })
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimeStepper(sec: Int, onMinus: () -> Unit, onPlus: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SmallRoundButton("−", onMinus)
+        Text(
+            formatTime(sec),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        SmallRoundButton("+", onPlus)
+    }
+}
+
+@Composable
+private fun SmallRoundButton(text: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.size(30.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(text, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+internal fun KindToggle(text: String, @DrawableRes icon: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     if (selected) {
         Button(onClick = onClick, modifier = modifier) { ButtonContent(icon, text) }
     } else {
@@ -435,7 +636,7 @@ private fun KindToggle(text: String, @DrawableRes icon: Int, selected: Boolean, 
 }
 
 @Composable
-private fun OptionRow(option: DownloadOption, onClick: () -> Unit) {
+internal fun OptionRow(option: DownloadOption, sizeFactor: Float = 1f, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -465,7 +666,7 @@ private fun OptionRow(option: DownloadOption, onClick: () -> Unit) {
                     }
                 }
             }
-            val size = formatSize(option.sizeBytes)
+            val size = formatSize((option.sizeBytes * sizeFactor).toLong())
             if (size.isNotEmpty()) {
                 Text(
                     "الحجم تقريباً: $size",

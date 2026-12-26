@@ -1,7 +1,11 @@
 package com.tahmeel.app
 
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /** معلومات الفيديو اللي بنعرضها للمستخدم بعد ما نحلل اللينك. */
@@ -13,7 +17,15 @@ data class MediaInfo(
     val thumbnail: String?,
     val videoOptions: List<DownloadOption>,
     val audioOptions: List<DownloadOption>,
+    /** لينك مباشر لنسخة خفيفة من الفيديو عشان المعاينة جوه التطبيق (ممكن يبقى null). */
+    val previewUrl: String? = null,
+    val previewHeaders: Map<String, String> = emptyMap(),
 )
+
+/** الجزء اللي المستخدم عايز يقصه بالثواني. */
+data class Clip(val startSec: Int, val endSec: Int) {
+    val lengthSec get() = endSec - startSec
+}
 
 enum class Kind { VIDEO, AUDIO }
 
@@ -108,6 +120,18 @@ fun VideoInfo.toMediaInfo(sourceUrl: String): MediaInfo {
         ),
     )
 
+    // للمعاينة: نفضّل نسخة فيها صوت، مش HLS، وجودتها حوالي 360p عشان تبقى خفيفة
+    val preview = all
+        .filter { !it.url.isNullOrBlank() && it.vcodec != "none" && it.res() > 0 }
+        .sortedWith(
+            compareByDescending<VideoFormat> { it.hasAudio() }
+                .thenBy { it.url!!.contains("m3u8") }
+                .thenBy { kotlin.math.abs(it.res() - 360) }
+        )
+        .firstOrNull()
+    val previewUrl = preview?.url ?: url?.takeIf { all.isEmpty() }
+    val previewHeaders = preview?.httpHeaders ?: httpHeaders ?: emptyMap()
+
     return MediaInfo(
         url = webpageUrl ?: sourceUrl,
         title = title ?: fulltitle ?: "بدون عنوان",
@@ -116,6 +140,8 @@ fun VideoInfo.toMediaInfo(sourceUrl: String): MediaInfo {
         thumbnail = thumbnail,
         videoOptions = videoOptions,
         audioOptions = audioOptions,
+        previewUrl = previewUrl,
+        previewHeaders = previewHeaders,
     )
 }
 
@@ -124,6 +150,12 @@ fun formatSize(bytes: Long): String {
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1024) String.format(Locale.US, "%.2f GB", mb / 1024)
     else String.format(Locale.US, "%.1f MB", mb)
+}
+
+/** زي formatDuration بس بيكتب 0:00 كمان. */
+fun formatTime(sec: Int): String {
+    val s = sec.coerceAtLeast(0)
+    return if (s == 0) "0:00" else formatDuration(s)
 }
 
 fun formatDuration(sec: Int): String {
@@ -139,4 +171,14 @@ fun formatDuration(sec: Int): String {
 fun extractUrl(text: String?): String? {
     if (text.isNullOrBlank()) return null
     return Regex("""https?://\S+""").find(text)?.value?.trimEnd('.', ',', ')', ']', '"', '\'')
+}
+
+/** بيجيب معلومات الفيديو والجودات من اللينك (بيستنى المحرك يجهز الأول). */
+suspend fun loadMediaInfo(link: String): MediaInfo {
+    App.engineReady.await()
+    val info = withContext(Dispatchers.IO) {
+        val request = YoutubeDLRequest(link).apply { addOption("--no-playlist") }
+        YoutubeDL.getInstance().getInfo(request)
+    }
+    return info.toMediaInfo(link)
 }
